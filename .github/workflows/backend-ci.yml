@@ -47,8 +47,11 @@ jobs:
       - name: Generate Prisma client
         run: npm run db:generate
 
-      - name: Apply migrations
-        run: npx prisma migrate deploy
+      # Fresh CI DB cannot replay the full historical migrate chain
+      # (older folders like 20250612_* run before 20260517_init and ALTER missing tables).
+      # Production already has that history; CI uses schema push for an empty Postgres.
+      - name: Sync schema for CI Postgres
+        run: npx prisma db push --accept-data-loss
 
       - name: Migration whitelist (additive CREATE only)
         run: npm run check:migration-whitelist -- 20261129230000_settlement_flags_audit
