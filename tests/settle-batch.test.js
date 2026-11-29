@@ -9,7 +9,10 @@ process.env.FRONTEND_URL ??= 'http://localhost:8080';
 process.env.NODE_ENV = 'test';
 process.env.SEED_DEMO_DATA = 'false';
 process.env.OTP_ENABLED = 'false';
-process.env.ADMIN_FLAG_TOKEN = 'a'.repeat(32);
+process.env.ADMIN_FLAG_TOKEN =
+  process.env.ADMIN_FLAG_TOKEN && process.env.ADMIN_FLAG_TOKEN.length >= 32
+    ? process.env.ADMIN_FLAG_TOKEN
+    : 'a'.repeat(32);
 
 import { createApp } from '../src/createApp.js';
 import { listen, request, dbReady } from './helpers/http.js';
@@ -22,6 +25,7 @@ import {
 import { undoSettlement, UNDO_WINDOW_MS } from '../src/services/settlement.service.js';
 import { clearAdminFlagRateLimit } from '../src/routes/admin_flags.js';
 
+const ADMIN_TOKEN = process.env.ADMIN_FLAG_TOKEN;
 const PASSWORD = 'SettleBatch99!';
 const consents = {
   TERMS: true,
@@ -329,14 +333,14 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
     assert.equal(bad.status, 401);
 
     const ok = await request(server, 'PUT', `/api/admin/flags/${FLAG_SETTLE_BATCH}`, {
-      headers: { Authorization: `Bearer ${'a'.repeat(32)}` },
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
       body: { state: 'workspace_ids', workspaceIds: [pair.workspaceId] }
     });
     assert.equal(ok.status, 200, JSON.stringify(ok.json));
     assert.equal(ok.json.flag.state, 'workspace_ids');
 
     const off = await request(server, 'PUT', `/api/admin/flags/${FLAG_SETTLE_BATCH}`, {
-      headers: { Authorization: `Bearer ${'a'.repeat(32)}` },
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
       body: { state: 'off' }
     });
     assert.equal(off.status, 200);

@@ -24,7 +24,8 @@ export function clearAdminFlagRateLimit() {
 }
 
 function requireAdminFlagToken(req, res, next) {
-  const token = env.adminFlagToken;
+  // Read live from process.env so tests/CI can set ADMIN_FLAG_TOKEN without reload.
+  const token = (process.env.ADMIN_FLAG_TOKEN || env.adminFlagToken || '').trim();
   if (!token || token.length < 32) {
     return res.status(503).json({ error: 'admin_flags_unavailable' });
   }
