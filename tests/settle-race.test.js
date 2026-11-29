@@ -138,6 +138,21 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
     return accepted.json.id;
   }
 
+  /** Re-enable flag immediately before batch (other suites may set OFF in parallel). */
+  async function settleBatch(p, expenseIds, key) {
+    let last;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await enableFlagAppend(p.workspaceId);
+      last = await request(server, 'POST', '/api/finances/settle-batch', {
+        token: p.tokenA,
+        body: { expenseIds },
+        headers: { 'Idempotency-Key': key }
+      });
+      if (last.status !== 404) return last;
+    }
+    return last;
+  }
+
   it('settle-batch × settle-batch on same IDs: exactly one 200', async () => {
     const p = await pair();
     const expenseId = await acceptedExpense(p, 'Race settle×settle');
@@ -145,11 +160,7 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
 
     const results = await Promise.all(
       Array.from({ length: RUNS }, (_, i) =>
-        request(server, 'POST', '/api/finances/settle-batch', {
-          token: p.tokenA,
-          body: { expenseIds: [expenseId] },
-          headers: { 'Idempotency-Key': `race-ss-${expenseId}-${i}` }
-        })
+        settleBatch(p, [expenseId], `race-ss-${expenseId}-${i}`)
       )
     );
     const ok = results.filter((r) => r.status === 200);
@@ -195,13 +206,10 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
     );
     assert.equal(accepted.status, 200);
 
+    await enableFlagAppend(p.workspaceId);
     const results = await Promise.all([
       ...Array.from({ length: Math.floor(RUNS / 2) }, (_, i) =>
-        request(server, 'POST', '/api/finances/settle-batch', {
-          token: p.tokenA,
-          body: { expenseIds: [expenseId] },
-          headers: { 'Idempotency-Key': `race-sa-${expenseId}-${i}` }
-        })
+        settleBatch(p, [expenseId], `race-sa-${expenseId}-${i}`)
       ),
       ...Array.from({ length: Math.ceil(RUNS / 2) }, () =>
         request(server, 'POST', `/api/finances/expenses/${expenseId}/status`, {
@@ -239,13 +247,10 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
   it('undo × undo: exactly one first-undo success path', async () => {
     const p = await pair();
     const expenseId = await acceptedExpense(p, 'Race undo×undo');
-    const batch = await request(server, 'POST', '/api/finances/settle-batch', {
-      token: p.tokenA,
-      body: { expenseIds: [expenseId] },
-      headers: { 'Idempotency-Key': `race-uu-${expenseId}` }
-    });
+    const batch = await settleBatch(p, [expenseId], `race-uu-${expenseId}`);
     assert.equal(batch.status, 200);
 
+    await enableFlagAppend(p.workspaceId);
     const results = await Promise.all(
       Array.from({ length: RUNS }, () =>
         request(server, 'POST', `/api/finances/settlements/${batch.json.id}/undo`, {
@@ -263,13 +268,10 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
   it('undo vs expense edit (hash bump): exactly one undo 200 or all 409 after edit wins', async () => {
     const p = await pair();
     const expenseId = await acceptedExpense(p, 'Race undo vs edit');
-    const batch = await request(server, 'POST', '/api/finances/settle-batch', {
-      token: p.tokenA,
-      body: { expenseIds: [expenseId] },
-      headers: { 'Idempotency-Key': `race-ue-${expenseId}` }
-    });
+    const batch = await settleBatch(p, [expenseId], `race-ue-${expenseId}`);
     assert.equal(batch.status, 200);
 
+    await enableFlagAppend(p.workspaceId);
     const results = await Promise.all([
       ...Array.from({ length: Math.floor(RUNS / 2) }, () =>
         request(server, 'POST', `/api/finances/settlements/${batch.json.id}/undo`, {
@@ -304,13 +306,10 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
   it('undo vs legacy settle on already-settled: undo wins or 409; expense never double-moves', async () => {
     const p = await pair();
     const expenseId = await acceptedExpense(p, 'Race undo vs legacy');
-    const batch = await request(server, 'POST', '/api/finances/settle-batch', {
-      token: p.tokenA,
-      body: { expenseIds: [expenseId] },
-      headers: { 'Idempotency-Key': `race-ul-${expenseId}` }
-    });
-    assert.equal(batch.status, 200);
+    const batch = await settleBatch(p, [expenseId], `race-ul-${expenseId}`);
+    assert.equal(batch.status, 200, JSON.stringify(batch.json));
 
+    await enableFlagAppend(p.workspaceId);
     const results = await Promise.all([
       ...Array.from({ length: Math.floor(RUNS / 2) }, () =>
         request(server, 'POST', `/api/finances/settlements/${batch.json.id}/undo`, {

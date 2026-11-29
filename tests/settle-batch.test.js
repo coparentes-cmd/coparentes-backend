@@ -450,6 +450,14 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
     });
     assert.equal(off.status, 200);
     assert.equal(off.json.flag.state, 'off');
+
+    // Do not leave global OFF — parallel settle-race files share this DB.
+    await setFeatureFlag({
+      name: FLAG_SETTLE_BATCH,
+      state: 'workspace_ids',
+      workspaceIds: []
+    });
+    clearFeatureFlagCache();
   });
 
   it('transaction: conflict leaves expenses accepted', async () => {
