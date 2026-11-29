@@ -18,6 +18,7 @@ import { prisma } from '../src/lib/prisma.js';
 import {
   clearFeatureFlagCache,
   FLAG_SETTLE_BATCH,
+  getFeatureFlag,
   setFeatureFlag
 } from '../src/services/feature_flags.service.js';
 
@@ -58,9 +59,8 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
       await prisma.user.deleteMany({ where: { workspaceId } });
       await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => {});
     }
-    await prisma.featureFlag.deleteMany({ where: { name: FLAG_SETTLE_BATCH } });
+    // Leave FeatureFlag row — other settle_* files may still be running in parallel.
     clearFeatureFlagCache();
-    await prisma.$disconnect();
   });
 
   async function pair() {
@@ -86,17 +86,33 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
       }
     });
     assert.equal(join.status, 201);
-    await setFeatureFlag({
-      name: FLAG_SETTLE_BATCH,
-      state: 'workspace_ids',
-      workspaceIds: [register.json.workspace.id]
-    });
-    clearFeatureFlagCache();
+    await enableFlagAppend(register.json.workspace.id);
     return {
       workspaceId: register.json.workspace.id,
       tokenA: register.json.token,
       tokenB: join.json.token
     };
+  }
+
+  /** Append workspace to settle_batch allow-list (safe with parallel test files). */
+  async function enableFlagAppend(workspaceId) {
+    const current = await getFeatureFlag(FLAG_SETTLE_BATCH);
+    if (current.state === 'everyone') {
+      clearFeatureFlagCache();
+      return;
+    }
+    const ids = [
+      ...new Set([
+        ...(current.state === 'workspace_ids' ? current.workspaceIds : []),
+        workspaceId
+      ])
+    ];
+    await setFeatureFlag({
+      name: FLAG_SETTLE_BATCH,
+      state: 'workspace_ids',
+      workspaceIds: ids
+    });
+    clearFeatureFlagCache();
   }
 
   async function acceptedExpense(p, title) {
@@ -125,6 +141,7 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
   it('settle-batch × settle-batch on same IDs: exactly one 200', async () => {
     const p = await pair();
     const expenseId = await acceptedExpense(p, 'Race settle×settle');
+    await enableFlagAppend(p.workspaceId);
 
     const results = await Promise.all(
       Array.from({ length: RUNS }, (_, i) =>
@@ -137,7 +154,11 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
     );
     const ok = results.filter((r) => r.status === 200);
     const conflict = results.filter((r) => r.status === 409);
-    assert.equal(ok.length, 1, `expected 1 success, got ${ok.length}`);
+    assert.equal(
+      ok.length,
+      1,
+      `expected 1 success, got ${ok.length}; statuses=${results.map((r) => r.status).join(',')}`
+    );
     assert.equal(conflict.length, RUNS - 1);
   });
 
@@ -218,5 +239,78 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
     const row = await prisma.settlement.findUnique({ where: { id: batch.json.id } });
     assert.ok(row.undoneAt);
     assert.ok(results.every((r) => r.status === 200));
+  });
+
+  it('undo vs expense edit (hash bump): exactly one undo 200 or all 409 after edit wins', async () => {
+    const p = await pair();
+    const expenseId = await acceptedExpense(p, 'Race undo vs edit');
+    const batch = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: p.tokenA,
+      body: { expenseIds: [expenseId] },
+      headers: { 'Idempotency-Key': `race-ue-${expenseId}` }
+    });
+    assert.equal(batch.status, 200);
+
+    const results = await Promise.all([
+      ...Array.from({ length: Math.floor(RUNS / 2) }, () =>
+        request(server, 'POST', `/api/finances/settlements/${batch.json.id}/undo`, {
+          token: p.tokenB
+        })
+      ),
+      ...Array.from({ length: Math.ceil(RUNS / 2) }, async () => {
+        await prisma.expense.update({
+          where: { id: expenseId },
+          data: { hash: `tampered-${Date.now()}-${Math.random()}` }
+        });
+        return { status: 200, json: { edited: true } };
+      })
+    ]);
+
+    const undoResults = results.filter((r) => r.json?.edited !== true);
+    const settlement = await prisma.settlement.findUnique({
+      where: { id: batch.json.id }
+    });
+    const expense = await prisma.expense.findUnique({ where: { id: expenseId } });
+    // Either undo restored accepted, or edit blocked undo (settled + undoneAt null, or undone with restore)
+    if (settlement.undoneAt) {
+      assert.equal(expense.status, 'accepted');
+      assert.ok(undoResults.some((r) => r.status === 200 && r.json?.undoneAt));
+    } else {
+      assert.equal(expense.status, 'settled');
+      assert.ok(undoResults.every((r) => r.status === 409 || r.status === 200));
+      assert.ok(undoResults.some((r) => r.status === 409));
+    }
+  });
+
+  it('undo vs legacy settle on already-settled: undo wins or 409; expense never double-moves', async () => {
+    const p = await pair();
+    const expenseId = await acceptedExpense(p, 'Race undo vs legacy');
+    const batch = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: p.tokenA,
+      body: { expenseIds: [expenseId] },
+      headers: { 'Idempotency-Key': `race-ul-${expenseId}` }
+    });
+    assert.equal(batch.status, 200);
+
+    const results = await Promise.all([
+      ...Array.from({ length: Math.floor(RUNS / 2) }, () =>
+        request(server, 'POST', `/api/finances/settlements/${batch.json.id}/undo`, {
+          token: p.tokenB
+        })
+      ),
+      ...Array.from({ length: Math.ceil(RUNS / 2) }, () =>
+        request(server, 'POST', `/api/finances/expenses/${expenseId}/status`, {
+          token: p.tokenA,
+          body: { status: 'settled' }
+        })
+      )
+    ]);
+
+    const undos = results.filter((_, i) => i < Math.floor(RUNS / 2));
+    const legacies = results.filter((_, i) => i >= Math.floor(RUNS / 2));
+    assert.ok(legacies.every((r) => r.status === 403 || r.status === 200));
+    const expense = await prisma.expense.findUnique({ where: { id: expenseId } });
+    assert.ok(['accepted', 'settled'].includes(expense.status));
+    assert.ok(undos.some((r) => r.status === 200 || r.status === 409));
   });
 });

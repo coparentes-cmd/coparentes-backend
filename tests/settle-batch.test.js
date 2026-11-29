@@ -20,6 +20,7 @@ import { prisma } from '../src/lib/prisma.js';
 import {
   clearFeatureFlagCache,
   FLAG_SETTLE_BATCH,
+  getFeatureFlag,
   setFeatureFlag
 } from '../src/services/feature_flags.service.js';
 import { undoSettlement, UNDO_WINDOW_MS } from '../src/services/settlement.service.js';
@@ -75,19 +76,18 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
       await prisma.user.deleteMany({ where: { workspaceId } });
       await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => {});
     }
-    await prisma.featureFlag.deleteMany({ where: { name: FLAG_SETTLE_BATCH } });
     await prisma.auditLog.deleteMany({
       where: { action: { in: ['settle_batch', 'settle_undo', 'admin_flag_set'] } }
     });
+    // Leave FeatureFlag row — other settle_* files may still be running in parallel.
     clearFeatureFlagCache();
-    await prisma.$disconnect();
   });
 
   beforeEach(async () => {
+    // Do not flip the global flag to OFF here — other settle_* files may run in
+    // parallel in the same DB. Fresh workspaces are OFF unless enableFlag() adds them.
     clearFeatureFlagCache();
     clearAdminFlagRateLimit();
-    await setFeatureFlag({ name: FLAG_SETTLE_BATCH, state: 'off' });
-    clearFeatureFlagCache();
   });
 
   async function registerPair() {
@@ -139,11 +139,21 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
   }
 
   async function enableFlag(workspaceId) {
-    await setFeatureFlag({
-      name: FLAG_SETTLE_BATCH,
-      state: 'workspace_ids',
-      workspaceIds: [workspaceId]
-    });
+    // Append — do not wipe other parallel suites' workspace allow-list.
+    const current = await getFeatureFlag(FLAG_SETTLE_BATCH);
+    if (current.state !== 'everyone') {
+      const ids = [
+        ...new Set([
+          ...(current.state === 'workspace_ids' ? current.workspaceIds : []),
+          workspaceId
+        ])
+      ];
+      await setFeatureFlag({
+        name: FLAG_SETTLE_BATCH,
+        state: 'workspace_ids',
+        workspaceIds: ids
+      });
+    }
     clearFeatureFlagCache();
   }
 
@@ -323,6 +333,93 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
         }),
       (err) => err.status === 410
     );
+
+    // Exactly 60:00 — still allowed (≤ window); 60:00 + 1ms → 410
+    const exp3 = await createAcceptedExpense(pair.tokenA, pair.tokenB, {
+      title: 'Exact boundary'
+    });
+    const batch3 = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: pair.tokenA,
+      body: { expenseIds: [exp3.id] },
+      headers: { 'Idempotency-Key': `exact-${exp3.id}` }
+    });
+    assert.equal(batch3.status, 200);
+    const atExact = await undoSettlement({
+      workspaceId: pair.workspaceId,
+      actorUserId: pair.userAId,
+      settlementId: batch3.json.id,
+      now: new Date(Date.parse(batch3.json.createdAt) + UNDO_WINDOW_MS)
+    });
+    assert.ok(atExact.settlement.undoneAt);
+
+    const exp4 = await createAcceptedExpense(pair.tokenA, pair.tokenB, {
+      title: 'Just over'
+    });
+    const batch4 = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: pair.tokenA,
+      body: { expenseIds: [exp4.id] },
+      headers: { 'Idempotency-Key': `over-${exp4.id}` }
+    });
+    assert.equal(batch4.status, 200);
+    await assert.rejects(
+      () =>
+        undoSettlement({
+          workspaceId: pair.workspaceId,
+          actorUserId: pair.userAId,
+          settlementId: batch4.json.id,
+          now: new Date(Date.parse(batch4.json.createdAt) + UNDO_WINDOW_MS + 1)
+        }),
+      (err) => err.status === 410
+    );
+  });
+
+  it('Idempotency-Key replay with different body → 409', async () => {
+    const pair = await registerPair();
+    await enableFlag(pair.workspaceId);
+    const e1 = await createAcceptedExpense(pair.tokenA, pair.tokenB, {
+      title: 'Idem A'
+    });
+    const e2 = await createAcceptedExpense(pair.tokenA, pair.tokenB, {
+      title: 'Idem B'
+    });
+    const key = `body-mismatch-${e1.id}`;
+    const first = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: pair.tokenA,
+      body: { expenseIds: [e1.id] },
+      headers: { 'Idempotency-Key': key }
+    });
+    assert.equal(first.status, 200);
+    const mismatch = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: pair.tokenA,
+      body: { expenseIds: [e2.id] },
+      headers: { 'Idempotency-Key': key }
+    });
+    assert.equal(mismatch.status, 409);
+    assert.equal(mismatch.json.error, 'idempotency_body_mismatch');
+  });
+
+  it('multi-currency batch → 409 currency_mismatch', async () => {
+    const pair = await registerPair();
+    await enableFlag(pair.workspaceId);
+    const pln = await createAcceptedExpense(pair.tokenA, pair.tokenB, {
+      title: 'PLN only',
+      currency: 'PLN'
+    });
+    const eur = await createAcceptedExpense(pair.tokenA, pair.tokenB, {
+      title: 'EUR only',
+      currency: 'EUR'
+    });
+    const res = await request(server, 'POST', '/api/finances/settle-batch', {
+      token: pair.tokenA,
+      body: { expenseIds: [pln.id, eur.id] },
+      headers: { 'Idempotency-Key': `fx-${pln.id}` }
+    });
+    assert.equal(res.status, 409);
+    assert.equal(res.json.error, 'currency_mismatch');
+    const still = await prisma.expense.findMany({
+      where: { id: { in: [pln.id, eur.id] } }
+    });
+    assert.equal(still.every((e) => e.status === 'accepted'), true);
   });
 
   it('admin PUT /api/admin/flags/settle_batch', async () => {

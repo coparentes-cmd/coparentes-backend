@@ -16,6 +16,7 @@ import { prisma } from '../src/lib/prisma.js';
 import {
   clearFeatureFlagCache,
   FLAG_SETTLE_BATCH,
+  getFeatureFlag,
   setFeatureFlag
 } from '../src/services/feature_flags.service.js';
 import { signedBalanceFromExpenses } from '../src/services/settlement.service.js';
@@ -66,9 +67,8 @@ describe('Stage 5e settle invariant', { skip: !(await dbReady()) }, () => {
       await prisma.user.deleteMany({ where: { workspaceId } });
       await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => {});
     }
-    await prisma.featureFlag.deleteMany({ where: { name: FLAG_SETTLE_BATCH } });
+    // Leave FeatureFlag row — other settle_* files may still be running in parallel.
     clearFeatureFlagCache();
-    await prisma.$disconnect();
   });
 
   it('500 random sequences: undo restores balance and snapshot', async () => {
@@ -98,12 +98,23 @@ describe('Stage 5e settle invariant', { skip: !(await dbReady()) }, () => {
     const tokenB = join.json.token;
     const userAId = register.json.user.id;
 
-    await setFeatureFlag({
-      name: FLAG_SETTLE_BATCH,
-      state: 'workspace_ids',
-      workspaceIds: [workspaceId]
-    });
-    clearFeatureFlagCache();
+    {
+      const current = await getFeatureFlag(FLAG_SETTLE_BATCH);
+      if (current.state !== 'everyone') {
+        const ids = [
+          ...new Set([
+            ...(current.state === 'workspace_ids' ? current.workspaceIds : []),
+            workspaceId
+          ])
+        ];
+        await setFeatureFlag({
+          name: FLAG_SETTLE_BATCH,
+          state: 'workspace_ids',
+          workspaceIds: ids
+        });
+      }
+      clearFeatureFlagCache();
+    }
 
     const rand = mulberry32(42);
     /** @type {string[]} */
@@ -163,7 +174,6 @@ describe('Stage 5e settle invariant', { skip: !(await dbReady()) }, () => {
         const n = 1 + Math.floor(rand() * Math.min(3, accepted.length));
         const ids = accepted.slice(0, n);
         const before = await prisma.expense.findMany({ where: { workspaceId } });
-        const balanceBefore = signedBalanceFromExpenses(before, userAId);
         const snaps = Object.fromEntries(
           before
             .filter((e) => ids.includes(e.id))
@@ -180,7 +190,12 @@ describe('Stage 5e settle invariant', { skip: !(await dbReady()) }, () => {
           openSettlements.push({
             id: res.json.id,
             ids,
-            balanceBefore,
+            // Balance of ONLY the settled ids (workspace-wide balance drifts when
+            // create/accept/dispute runs between settle and undo).
+            balanceBefore: signedBalanceFromExpenses(
+              before.filter((e) => ids.includes(e.id)),
+              userAId
+            ),
             snaps
           });
         }
@@ -197,7 +212,10 @@ describe('Stage 5e settle invariant', { skip: !(await dbReady()) }, () => {
         );
         if (res.status === 200 && res.json.undoneAt) {
           const after = await prisma.expense.findMany({ where: { workspaceId } });
-          const balanceAfter = signedBalanceFromExpenses(after, userAId);
+          const balanceAfter = signedBalanceFromExpenses(
+            after.filter((e) => entry.ids.includes(e.id)),
+            userAId
+          );
           assert.equal(balanceAfter, entry.balanceBefore);
           for (const id of entry.ids) {
             const row = after.find((e) => e.id === id);

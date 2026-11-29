@@ -18,7 +18,7 @@ function roundMoney(amount) {
 
 function conflict(conflictingIds, message = 'settle_conflict') {
   const error = new Error(message);
-  error.code = 'settle_conflict';
+  error.code = message;
   error.conflictingIds = conflictingIds;
   error.status = 409;
   return error;
@@ -38,13 +38,50 @@ function flagOff() {
   return error;
 }
 
+function toIsoUtc(value) {
+  if (value instanceof Date) return value.toISOString();
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toISOString();
+}
+
+function sameUpdatedAt(a, b) {
+  const ta = new Date(a).getTime();
+  const tb = new Date(b).getTime();
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return String(a) === String(b);
+  // Postgres TIMESTAMP(3) vs JS: allow 1ms skew from round-trip
+  return Math.abs(ta - tb) <= 1;
+}
+
 function snapshotExpense(row) {
   return {
     id: row.id,
     status: row.status,
     hash: row.hash,
-    updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt)
+    updatedAt: toIsoUtc(row.updatedAt)
   };
+}
+
+function sameIdSet(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.every((id, i) => id === right[i]);
+}
+
+function parseSnapshot(raw) {
+  // Shape: { pre: ExpenseSnap[], post: ExpenseSnap[] } (Stage 5e B2)
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.pre)) {
+    return {
+      pre: raw.pre,
+      post: Array.isArray(raw.post) ? raw.post : []
+    };
+  }
+  // Legacy array-only (pre) — treat post as empty → undo will 409 unless migrated
+  if (Array.isArray(raw)) {
+    return { pre: raw, post: [] };
+  }
+  return { pre: [], post: [] };
 }
 
 function serializeSettlement(row) {
@@ -94,6 +131,10 @@ export async function settleBatch({
       if (existing.workspaceId !== workspaceId) {
         throw conflict([idempotencyKey], 'idempotency_key_conflict');
       }
+      // Same key + different body → 409 (B2)
+      if (!sameIdSet(existing.expenseIds, uniqueIds)) {
+        throw conflict(uniqueIds, 'idempotency_body_mismatch');
+      }
       return { settlement: serializeSettlement(existing), replayed: true };
     }
   }
@@ -114,6 +155,14 @@ export async function settleBatch({
         throw conflict(missing, 'expense_not_found');
       }
 
+      const currencies = new Set(locked.map((r) => r.currency || 'PLN'));
+      if (currencies.size > 1) {
+        throw conflict(
+          locked.map((r) => r.id),
+          'currency_mismatch'
+        );
+      }
+
       const conflicting = [];
       for (const row of locked) {
         if (row.status !== 'accepted') {
@@ -130,13 +179,23 @@ export async function settleBatch({
         throw conflict(conflicting);
       }
 
-      const preSettleSnapshot = locked.map(snapshotExpense);
+      const pre = locked.map(snapshotExpense);
       const currency = locked[0].currency || 'PLN';
       const total = roundMoney(locked.reduce((sum, r) => sum + Number(r.amount), 0));
 
       for (const row of locked) {
         await applySettleToExpense(row.id, tx);
       }
+
+      // Post-settle identity for "unchanged since settle" (B2)
+      const after = await tx.$queryRaw`
+        SELECT id, status, hash, "updatedAt"
+        FROM "Expense"
+        WHERE "workspaceId" = ${workspaceId}
+          AND id IN (${Prisma.join(uniqueIds)})
+        FOR UPDATE
+      `;
+      const post = after.map(snapshotExpense);
 
       const key =
         idempotencyKey ||
@@ -150,7 +209,7 @@ export async function settleBatch({
           total,
           currency,
           idempotencyKey: key,
-          preSettleSnapshot
+          preSettleSnapshot: { pre, post }
         }
       });
 
@@ -176,6 +235,9 @@ export async function settleBatch({
         where: { idempotencyKey }
       });
       if (existing && existing.workspaceId === workspaceId) {
+        if (!sameIdSet(existing.expenseIds, uniqueIds)) {
+          throw conflict(uniqueIds, 'idempotency_body_mismatch');
+        }
         return { settlement: serializeSettlement(existing), replayed: true };
       }
     }
@@ -185,7 +247,8 @@ export async function settleBatch({
 
 /**
  * Undo within 60 minutes (server clock). Either parent of the workspace.
- * Restores byte-identical status/hash/updatedAt from preSettleSnapshot when unchanged since settle.
+ * Allowed while now − createdAt ≤ 60 min (exactly 60:00 still OK; > 60 → 410).
+ * Restores pre-settle snapshot only if current row still matches post-settle snapshot.
  */
 export async function undoSettlement({
   workspaceId,
@@ -237,10 +300,9 @@ export async function undoSettlement({
     }
 
     const expenseIds = row.expenseIds;
-    const snapshot = row.preSettleSnapshot;
-    const byId = new Map(
-      (Array.isArray(snapshot) ? snapshot : []).map((s) => [s.id, s])
-    );
+    const { pre, post } = parseSnapshot(row.preSettleSnapshot);
+    const postById = new Map(post.map((s) => [s.id, s]));
+    const preById = new Map(pre.map((s) => [s.id, s]));
 
     const locked = await tx.$queryRaw`
       SELECT id, status, hash, "updatedAt"
@@ -252,16 +314,18 @@ export async function undoSettlement({
 
     const conflicting = [];
     for (const exp of locked) {
-      const snap = byId.get(exp.id);
-      if (!snap) {
+      const postSnap = postById.get(exp.id);
+      const preSnap = preById.get(exp.id);
+      if (!postSnap || !preSnap) {
         conflicting.push(exp.id);
         continue;
       }
-      // After settle the row should still be settled with the same hash.
-      // updatedAt may advance on settle — compare post-settle identity via status+hash;
-      // "changed since settle" = not settled OR hash differs from snapshot hash
-      // (snapshot captured pre-settle hash; settle does not change hash).
-      if (exp.status !== 'settled' || exp.hash !== snap.hash) {
+      // Unchanged since settle = still matches post-settle snapshot (status/hash/updatedAt)
+      if (
+        exp.status !== postSnap.status ||
+        exp.hash !== postSnap.hash ||
+        !sameUpdatedAt(exp.updatedAt, postSnap.updatedAt)
+      ) {
         conflicting.push(exp.id);
       }
     }
@@ -276,7 +340,7 @@ export async function undoSettlement({
     }
 
     for (const exp of locked) {
-      const snap = byId.get(exp.id);
+      const snap = preById.get(exp.id);
       await tx.$executeRaw`
         UPDATE "Expense"
         SET status = CAST(${snap.status} AS "ExpenseStatus"),
@@ -331,4 +395,31 @@ export function signedBalanceFromExpenses(expenses, viewerId) {
   return roundMoney(sum);
 }
 
-export { UNDO_WINDOW_MS, snapshotExpense, serializeSettlement };
+/**
+ * Recompute create-shaped integrity hash for an expense row (read-only report).
+ * Matches createExpense payload fields; uses stored createdAt ISO and current status
+ * only when status is still pending (create-time). For accepted/settled/disputed,
+ * verify against create-time shape with status forced to pending (settle does not
+ * rewrite hash) — i.e. hash must equal createIntegrityHash of pending-shaped payload
+ * rebuilt from current non-status fields + createdAt.
+ */
+export function recomputeExpenseCreateHash(row, childIds, createIntegrityHash, decryptTitle, decryptNote) {
+  const payload = {
+    workspaceId: row.workspaceId,
+    title: decryptTitle(row.title),
+    amount: roundMoney(row.amount),
+    currency: row.currency ?? 'PLN',
+    category: row.category,
+    childIds,
+    paidById: row.paidById,
+    splitRatio: row.splitRatio,
+    date: row.date instanceof Date ? row.date.toISOString() : String(row.date),
+    receiptUrl: row.receiptUrl ?? null,
+    status: 'pending',
+    note: decryptNote(row.note),
+    createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt)
+  };
+  return createIntegrityHash(payload);
+}
+
+export { UNDO_WINDOW_MS, snapshotExpense, serializeSettlement, sameIdSet, parseSnapshot };
