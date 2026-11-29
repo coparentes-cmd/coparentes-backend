@@ -184,7 +184,10 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
       server,
       'POST',
       `/api/finances/expenses/${exp.id}/status`,
-      { token: pair.tokenA, body: { status: 'settled' } }
+      {
+        token: pair.tokenA,
+        body: { status: 'settled', note: 'legacy note on settle' }
+      }
     );
     assert.equal(settled.status, 200);
     assert.equal(settled.json.status, 'settled');
@@ -192,6 +195,11 @@ describe('Stage 5e settle-batch', { skip: !(await dbReady()) }, () => {
     assert.equal(settled.json.hash, before.hash, 'hash must not change on settle');
     assert.ok(settled.json.title);
     assert.equal(typeof settled.json.amount, 'number');
+    assert.equal(
+      settled.json.note,
+      'legacy note on settle',
+      'legacy settle must still persist optional note'
+    );
 
     await enableFlag(pair.workspaceId);
     const exp2 = await createAcceptedExpense(pair.tokenA, pair.tokenB, {

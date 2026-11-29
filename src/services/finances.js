@@ -193,9 +193,14 @@ export async function getExpenseReceipt(workspaceId, expenseId) {
 /**
  * Shared settle fields — exactly what today's accepted→settled path writes.
  * Hash is NOT recomputed (historical behaviour). No settledAt column.
+ * Optional `note` preserved for legacy POST …/status contract.
  */
-export function settleStatusUpdateData() {
-  return { status: 'settled' };
+export function settleStatusUpdateData(note) {
+  const data = { status: 'settled' };
+  if (note !== undefined) {
+    data.note = encryptOptional(note, CRYPTO_KEYS.KEY_FINANCE);
+  }
+  return data;
 }
 
 /**
@@ -213,12 +218,12 @@ export function assertActorMaySettleExpense(expense, actorUserId) {
 
 /**
  * Apply settle inside an optional transaction client (defaults to prisma).
- * Same update payload as the historical status endpoint.
+ * Same update payload as the historical status endpoint (status + optional note).
  */
-export async function applySettleToExpense(expenseId, tx = prisma) {
+export async function applySettleToExpense(expenseId, tx = prisma, { note } = {}) {
   return tx.expense.update({
     where: { id: expenseId },
-    data: settleStatusUpdateData(),
+    data: settleStatusUpdateData(note),
     include: expenseChildrenInclude
   });
 }
@@ -274,7 +279,7 @@ export async function updateExpenseStatus({
   }
 
   if (to === 'settled') {
-    const updated = await applySettleToExpense(existing.id);
+    const updated = await applySettleToExpense(existing.id, prisma, { note });
     return serializeExpense(updated);
   }
 
