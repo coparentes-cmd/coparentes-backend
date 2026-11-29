@@ -28,6 +28,8 @@ jobs:
       FRONTEND_URL: http://localhost:8080
       NODE_ENV: test
       SEED_DEMO_DATA: "false"
+      # Stage 5e admin flags tests (≥32 chars). Not a production secret.
+      ADMIN_FLAG_TOKEN: "ci-admin-flag-token-32chars-min!!"
 
     steps:
       - name: Checkout
