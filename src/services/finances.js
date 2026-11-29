@@ -219,8 +219,17 @@ export function assertActorMaySettleExpense(expense, actorUserId) {
 /**
  * Apply settle inside an optional transaction client (defaults to prisma).
  * Same update payload as the historical status endpoint (status + optional note).
+ * Re-checks status under FOR UPDATE so a parallel settle-batch cannot both "win"
+ * and then bump updatedAt after the batch post-snapshot (undo would 409).
  */
 export async function applySettleToExpense(expenseId, tx = prisma, { note } = {}) {
+  const locked = await tx.$queryRaw`
+    SELECT id, status FROM "Expense" WHERE id = ${expenseId} FOR UPDATE
+  `;
+  const row = locked[0];
+  if (!row || row.status !== 'accepted') {
+    throw forbiddenStatusTransition();
+  }
   return tx.expense.update({
     where: { id: expenseId },
     data: settleStatusUpdateData(note),
@@ -279,7 +288,11 @@ export async function updateExpenseStatus({
   }
 
   if (to === 'settled') {
-    const updated = await applySettleToExpense(existing.id, prisma, { note });
+    // Must be one transaction: FOR UPDATE + update. Otherwise the lock is
+    // released between statements and parallel legacy/batch settles can all 200.
+    const updated = await prisma.$transaction(async (tx) =>
+      applySettleToExpense(existing.id, tx, { note })
+    );
     return serializeExpense(updated);
   }
 

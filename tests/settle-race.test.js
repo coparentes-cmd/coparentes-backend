@@ -212,9 +212,28 @@ describe('Stage 5e settle races', { skip: !(await dbReady()) }, () => {
     ]);
 
     const successes = results.filter((r) => r.status === 200);
-    assert.ok(successes.length >= 1, 'at least one settle must succeed');
+    // Exactly one winner: either one settle-batch or one legacy settle.
+    // Losers: batch → 409, legacy after settle → 403 (FOR UPDATE re-check).
+    assert.equal(
+      successes.length,
+      1,
+      `expected exactly one settle success, got ${successes.length}; statuses=${results.map((r) => r.status).join(',')}`
+    );
     const settled = await prisma.expense.findUnique({ where: { id: expenseId } });
     assert.equal(settled.status, 'settled');
+
+    // If batch won, undo must still work (legacy must not have bumped updatedAt).
+    const batchOk = successes.find((r) => r.json?.id && r.json?.expenseIds);
+    if (batchOk) {
+      const undo = await request(
+        server,
+        'POST',
+        `/api/finances/settlements/${batchOk.json.id}/undo`,
+        { token: p.tokenB }
+      );
+      assert.equal(undo.status, 200, JSON.stringify(undo.json));
+      assert.ok(undo.json.undoneAt);
+    }
   });
 
   it('undo × undo: exactly one first-undo success path', async () => {

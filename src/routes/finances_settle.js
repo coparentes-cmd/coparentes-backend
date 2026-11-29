@@ -26,8 +26,14 @@ function handleSettleError(error, res, next) {
   if (error?.status === 410 || error?.code === 'settlement_final') {
     return res.status(410).json({ error: 'settlement_final', message: error.message });
   }
-  if (error?.status === 403 || error?.code === 'forbidden') {
-    return res.status(403).json({ error: 'forbidden' });
+  if (
+    error?.status === 403 ||
+    error?.code === 'forbidden' ||
+    error?.code === 'forbidden_status_transition'
+  ) {
+    return res.status(403).json({
+      error: error.code || 'forbidden'
+    });
   }
   if (error?.status === 400 || error?.code === 'invalid_request' || error?.name === 'ZodError') {
     return res.status(400).json({ error: 'invalid_request' });

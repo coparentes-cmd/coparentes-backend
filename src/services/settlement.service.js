@@ -184,7 +184,14 @@ export async function settleBatch({
       const total = roundMoney(locked.reduce((sum, r) => sum + Number(r.amount), 0));
 
       for (const row of locked) {
-        await applySettleToExpense(row.id, tx);
+        try {
+          await applySettleToExpense(row.id, tx);
+        } catch (err) {
+          if (err?.code === 'forbidden_status_transition') {
+            throw conflict([row.id]);
+          }
+          throw err;
+        }
       }
 
       // Post-settle identity for "unchanged since settle" (B2)
