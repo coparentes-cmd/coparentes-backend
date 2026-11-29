@@ -143,10 +143,12 @@ model Workspace {
   calendarEvents CalendarEvent[]
   swapRequests   SwapRequest[]
   expenses       Expense[]
+  settlements    Settlement[]
   documents      Document[]
   emailInvites   EmailInvite[]
   messageUserTags MessageUserTag[]
   messageReactions MessageReaction[]
+  auditLogs      AuditLog[]
 
   @@index([inviteCode])
   @@index([childInviteCode])
@@ -202,6 +204,8 @@ model User {
   custodySchedulesProposed CustodySchedule[] @relation("ScheduleProposer")
   custodyExceptionsRequested CustodyException[] @relation("ExceptionRequester")
   expensesPaid     Expense[]       @relation("ExpensePayer")
+  settlementsCreated Settlement[]  @relation("SettlementCreator")
+  settlementsUndone  Settlement[]  @relation("SettlementUndoer")
   documentsUploaded Document[]     @relation("DocumentUploader")
   childProfileId    String?          @unique
   childProfile      Child?           @relation("ChildLinkedAccount", fields: [childProfileId], references: [id], onDelete: SetNull)
@@ -209,6 +213,7 @@ model User {
   messageUserTags   MessageUserTag[]
   messageReactions  MessageReaction[]
   devicePushTokens  DevicePushToken[]
+  auditLogs         AuditLog[]     @relation("AuditActor")
 
   @@index([email])
   @@index([workspaceId])
@@ -650,4 +655,53 @@ model ExpenseChild {
   @@unique([expenseId, childId])
   @@index([expenseId])
   @@index([childId])
+}
+
+/// Stage 5e: batch settle with 1-hour undo. Additive only; legacy per-expense settle unchanged.
+model Settlement {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdById       String
+  createdBy         User      @relation("SettlementCreator", fields: [createdById], references: [id])
+  createdAt         DateTime  @default(now())
+  expenseIds        String[]
+  total             Float
+  currency          String    @default("PLN")
+  idempotencyKey    String    @unique
+  /// Per expense: fields settle changes / integrity — status, hash, updatedAt (no settledAt column).
+  preSettleSnapshot Json
+  undoneAt          DateTime?
+  undoneById        String?
+  undoneBy          User?     @relation("SettlementUndoer", fields: [undoneById], references: [id])
+
+  @@index([workspaceId, createdAt])
+}
+
+/// Server feature flag (settings row). Default OFF when missing. Changed only via admin endpoint.
+model FeatureFlag {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  /// off | workspace_ids | everyone
+  state        String   @default("off")
+  workspaceIds String[] @default([])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+/// Append-only audit trail (settle / undo / flag changes).
+model AuditLog {
+  id          String    @id @default(cuid())
+  workspaceId String?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  actorUserId String?
+  actor       User?     @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  action      String
+  entityType  String
+  entityId    String?
+  meta        Json?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([action, createdAt])
 }

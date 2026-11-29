@@ -190,6 +190,53 @@ export async function getExpenseReceipt(workspaceId, expenseId) {
   };
 }
 
+/**
+ * Shared settle fields — exactly what today's accepted→settled path writes.
+ * Hash is NOT recomputed (historical behaviour). No settledAt column.
+ * Optional `note` preserved for legacy POST …/status contract.
+ */
+export function settleStatusUpdateData(note) {
+  const data = { status: 'settled' };
+  if (note !== undefined) {
+    data.note = encryptOptional(note, CRYPTO_KEYS.KEY_FINANCE);
+  }
+  return data;
+}
+
+/**
+ * FSM gate for accepted→settled: only the payer. Throws forbidden_status_transition.
+ * Used by the legacy status endpoint and by settle-batch (payer-only rule).
+ */
+export function assertActorMaySettleExpense(expense, actorUserId) {
+  if (!expense || expense.status !== 'accepted') {
+    throw forbiddenStatusTransition();
+  }
+  if (actorUserId !== expense.paidById) {
+    throw forbiddenStatusTransition();
+  }
+}
+
+/**
+ * Apply settle inside an optional transaction client (defaults to prisma).
+ * Same update payload as the historical status endpoint (status + optional note).
+ * Re-checks status under FOR UPDATE so a parallel settle-batch cannot both "win"
+ * and then bump updatedAt after the batch post-snapshot (undo would 409).
+ */
+export async function applySettleToExpense(expenseId, tx = prisma, { note } = {}) {
+  const locked = await tx.$queryRaw`
+    SELECT id, status FROM "Expense" WHERE id = ${expenseId} FOR UPDATE
+  `;
+  const row = locked[0];
+  if (!row || row.status !== 'accepted') {
+    throw forbiddenStatusTransition();
+  }
+  return tx.expense.update({
+    where: { id: expenseId },
+    data: settleStatusUpdateData(note),
+    include: expenseChildrenInclude
+  });
+}
+
 export async function updateExpenseStatus({
   workspaceId,
   expenseId,
@@ -233,13 +280,20 @@ export async function updateExpenseStatus({
   }
   // accepted -> settled: only the payer confirms they received reimbursement.
   else if (from === 'accepted' && to === 'settled') {
-    if (!isPayer) {
-      throw forbiddenStatusTransition();
-    }
+    assertActorMaySettleExpense(existing, actorUserId);
   }
   // Everything else (pending->settled, accepted->pending, same->same, …) is forbidden.
   else {
     throw forbiddenStatusTransition();
+  }
+
+  if (to === 'settled') {
+    // Must be one transaction: FOR UPDATE + update. Otherwise the lock is
+    // released between statements and parallel legacy/batch settles can all 200.
+    const updated = await prisma.$transaction(async (tx) =>
+      applySettleToExpense(existing.id, tx, { note })
+    );
+    return serializeExpense(updated);
   }
 
   const data = { status: to };
