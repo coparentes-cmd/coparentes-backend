@@ -8,6 +8,8 @@ import threadRoutes from './routes/threads.js';
 import exportRoutes from './routes/exports.js';
 import calendarRoutes from './routes/calendar.js';
 import financeRoutes from './routes/finances.js';
+import financeSettleRoutes from './routes/finances_settle.js';
+import adminFlagRoutes from './routes/admin_flags.js';
 import documentRoutes from './routes/documents.js';
 import workspaceRoutes from './routes/workspace.js';
 import userRoutes from './routes/user.js';
@@ -128,6 +130,11 @@ export function createApp() {
 
   // Flutter: FinanceRepository
   app.use('/api/finances', financeRoutes);
+  // Stage 5e: settle-batch / settlements (flag settle_batch; 404 when OFF)
+  app.use('/api/finances', financeSettleRoutes);
+
+  // Stage 5e: admin feature flags (ADMIN_FLAG_TOKEN)
+  app.use('/api/admin', adminFlagRoutes);
 
   // Flutter: DocumentsRepository
   app.use('/api/documents', documentRoutes);

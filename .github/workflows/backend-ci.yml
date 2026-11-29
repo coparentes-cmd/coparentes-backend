@@ -47,5 +47,11 @@ jobs:
       - name: Generate Prisma client
         run: npm run db:generate
 
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Migration whitelist (additive CREATE only)
+        run: npm run check:migration-whitelist -- 20261129230000_settlement_flags_audit
+
       - name: Run tests
         run: npm test
