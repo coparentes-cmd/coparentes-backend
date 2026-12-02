@@ -563,7 +563,30 @@ export async function changeUserPassword(
   await deleteAllSessionsForUser(user.id);
   await invalidateUserSecurityArtifacts(user.id);
 
-  return { success: true, status: 200 };
+  // Re-issue a session for the caller so the current device stays signed in
+  // (other devices remain logged out). Additive fields: token/user/workspace.
+  const freshUser = await prisma.user.findUnique({ where: { id: user.id } });
+  if (!freshUser) {
+    return { error: 'invalid_session', status: 401 };
+  }
+
+  let sessionPayload;
+  try {
+    sessionPayload = await buildSessionPayload(freshUser);
+  } catch (error) {
+    if (error?.code === 'role_not_supported') {
+      return { error: 'role_not_supported', status: 403 };
+    }
+    throw error;
+  }
+
+  return {
+    success: true,
+    status: 200,
+    token: sessionPayload.token,
+    user: sessionPayload.user,
+    workspace: sessionPayload.workspace
+  };
 }
 
 /**

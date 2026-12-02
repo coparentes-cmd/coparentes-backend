@@ -575,7 +575,16 @@ router.post('/password', requireAuth, authActionLimiter, async (req, res, next) 
       return res.status(result.status).json({ error: result.error });
     }
 
-    return res.status(result.status).json({ success: result.success });
+    if (result.token) {
+      setSessionCookie(res, result.token);
+    }
+
+    return res.status(result.status).json({
+      success: result.success,
+      token: result.token,
+      user: result.user,
+      workspace: result.workspace
+    });
   } catch (error) {
     if (error?.name === 'ZodError') {
       return res.status(400).json({ error: 'invalid_request' });
