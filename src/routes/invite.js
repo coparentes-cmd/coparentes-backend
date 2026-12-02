@@ -64,6 +64,18 @@ router.post('/send', inviteSendLimiter, requireAuth, requireParentRole, async (r
       }
     });
 
+    // The code printed in the e-mail must stay valid for the whole invite lifetime
+    // (never shorten an already longer expiry).
+    if (
+      !workspace.inviteCodeExpiresAt ||
+      workspace.inviteCodeExpiresAt < invite.expiresAt
+    ) {
+      workspace = await prisma.workspace.update({
+        where: { id: workspace.id },
+        data: { inviteCodeExpiresAt: invite.expiresAt }
+      });
+    }
+
     const acceptUrl = `${env.frontendUrl}/invite/accept/${invite.token}`;
     const emailResult = await sendInviteEmail({
       to: invite.email,
@@ -120,10 +132,18 @@ router.post('/accept', requireAuth, async (req, res, next) => {
 
     const [userWorkspaceMembers, inviterWorkspaceMembers] = await Promise.all([
       prisma.user.count({
-        where: { workspaceId: req.user.workspaceId, deletedAt: null }
+        where: {
+          workspaceId: req.user.workspaceId,
+          deletedAt: null,
+          role: { in: ['parentA', 'parentB'] }
+        }
       }),
       prisma.user.count({
-        where: { workspaceId: inviter.workspaceId, deletedAt: null }
+        where: {
+          workspaceId: inviter.workspaceId,
+          deletedAt: null,
+          role: { in: ['parentA', 'parentB'] }
+        }
       })
     ]);
 

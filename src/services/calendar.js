@@ -15,6 +15,7 @@ import {
   serializeCustodySchedule
 } from './custodySchedule.js';
 import { getCustodianForDate } from './custody/pattern.js';
+import { getActiveSchedule } from './custody/persistence.js';
 import { utcDayStart } from './custody/dateUtils.js';
 
 const SWAP_MESSAGING_CATEGORY = 'Zmiana grafiku';
@@ -152,7 +153,9 @@ async function applyAcceptedSwapToCalendar({
   originalDate,
   proposedDate
 }) {
-  const schedule = await getActiveOrPendingSchedule(workspaceId);
+  // Swap acts on the schedule in force (ACTIVE), never on an unapproved pending proposal.
+  // getCalendarSnapshot still uses getActiveOrPendingSchedule for the approval UI.
+  const schedule = await getActiveSchedule(workspaceId);
   const slotOriginal = await ensureCustodySlotForDay(
     workspaceId,
     originalDate,
@@ -404,7 +407,7 @@ export async function createCalendarEvent({
 }) {
   if (childId) {
     const child = await prisma.child.findFirst({
-      where: { id: childId, workspaceId }
+      where: { id: childId, workspaceId, deletedAt: null }
     });
     if (!child) {
       const error = new Error('child_not_found');
@@ -439,7 +442,8 @@ export async function updateCalendarEvent({
   endDate,
   type,
   childId,
-  location
+  location,
+  requester
 }) {
   const existing = await prisma.calendarEvent.findFirst({
     where: { id: eventId, workspaceId }
@@ -450,9 +454,16 @@ export async function updateCalendarEvent({
     throw error;
   }
 
+  // Same rule as deleteCalendarEvent: only the author may modify the event.
+  if (!requester?.id || existing.createdById !== requester.id) {
+    const error = new Error('forbidden');
+    error.code = 'forbidden';
+    throw error;
+  }
+
   if (childId) {
     const child = await prisma.child.findFirst({
-      where: { id: childId, workspaceId }
+      where: { id: childId, workspaceId, deletedAt: null }
     });
     if (!child) {
       const error = new Error('child_not_found');

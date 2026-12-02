@@ -163,6 +163,16 @@ export async function getThreadById(
   return serializeThread(thread, thread.messages, viewerUserId);
 }
 
+/**
+ * Serialize find-or-create per (workspace, channel) inside a transaction.
+ * No unique constraint exists on Thread(category/subject), so a Postgres
+ * advisory xact lock + re-check after acquiring it prevents duplicate channels
+ * on concurrent first requests (no destructive migration needed).
+ */
+async function lockThreadChannel(tx, workspaceId, channelKey) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`thread:${workspaceId}:${channelKey}`}))`;
+}
+
 export async function getOrCreateFamilyThread({
   workspaceId,
   createdById,
@@ -189,6 +199,19 @@ export async function getOrCreateFamilyThread({
   }
 
   const thread = await prisma.$transaction(async (tx) => {
+    await lockThreadChannel(tx, workspaceId, `${FAMILY_CATEGORY}:family`);
+    const raced = await tx.thread.findFirst({
+      where: {
+        workspaceId,
+        category: FAMILY_CATEGORY,
+        subject: FAMILY_CATEGORY,
+        audience: 'family'
+      },
+      orderBy: { createdAt: 'asc' }
+    });
+    if (raced) {
+      return raced;
+    }
     const created = await tx.thread.create({
       data: {
         workspaceId,
@@ -240,7 +263,7 @@ export async function createThread({
   if (childId) {
     safeChildId = requireEntityId(childId, 'childId');
     const child = await prisma.child.findFirst({
-      where: { id: safeChildId, workspaceId }
+      where: { id: safeChildId, workspaceId, deletedAt: null }
     });
     if (!child) {
       const error = new Error('child_not_found');
@@ -296,6 +319,14 @@ export async function getOrCreateCategoryThread({
   }
 
   const thread = await prisma.$transaction(async (tx) => {
+    await lockThreadChannel(tx, workspaceId, `${category}:parents`);
+    const raced = await tx.thread.findFirst({
+      where: { workspaceId, category, subject: category, audience: 'parents' },
+      orderBy: { createdAt: 'asc' }
+    });
+    if (raced) {
+      return raced;
+    }
     const created = await tx.thread.create({
       data: {
         workspaceId,
@@ -419,6 +450,12 @@ export async function markThreadAsRead({
 
   if (!thread || !canUserAccessThread(userRole, thread)) {
     return null;
+  }
+
+  // isRead is a single shared flag (not per-user): a child opening a family
+  // thread must not mark parents' messages as read for the other parent.
+  if (userRole === 'child') {
+    return getThreadById(safeWorkspaceId, safeThreadId, safeUserId, userRole);
   }
 
   await prisma.message.updateMany({

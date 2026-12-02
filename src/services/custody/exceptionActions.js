@@ -1,11 +1,36 @@
 import { prisma } from '../../lib/prisma.js';
-import { custodianLabel, formatPlDate, utcDayStart, addUtcDays } from './dateUtils.js';
+import {
+  custodianLabel,
+  formatPlDate,
+  utcDayStart,
+  addUtcDays,
+  isValidDateInput,
+  MAX_EXCEPTION_RANGE_DAYS
+} from './dateUtils.js';
 import { notifyScheduleThread } from './messaging.js';
 import { serializeCustodyException } from './serialization.js';
+
+function throwInvalidDateRange() {
+  const error = new Error('invalid_date_range');
+  error.code = 'invalid_date_range';
+  throw error;
+}
+
+/** from/to are UTC day starts. Throws invalid_date_range when reversed, invalid or > cap. */
+function assertExceptionRange(from, to) {
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to < from) {
+    throwInvalidDateRange();
+  }
+  const days = Math.round((to.getTime() - from.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+  if (days > MAX_EXCEPTION_RANGE_DAYS) {
+    throwInvalidDateRange();
+  }
+}
 
 async function applyAcceptedException(exception) {
   const start = utcDayStart(exception.fromDate);
   const end = utcDayStart(exception.toDate);
+  assertExceptionRange(start, end);
 
   for (let cursor = new Date(start); cursor <= end; cursor = addUtcDays(cursor, 1)) {
     await prisma.custodySlot.upsert({
@@ -55,13 +80,12 @@ export async function createCustodyException({
     throw error;
   }
 
+  if (!isValidDateInput(fromDate) || (toDate != null && !isValidDateInput(toDate))) {
+    throwInvalidDateRange();
+  }
   const from = utcDayStart(fromDate);
   const to = utcDayStart(toDate ?? fromDate);
-  if (to < from) {
-    const error = new Error('invalid_date_range');
-    error.code = 'invalid_date_range';
-    throw error;
-  }
+  assertExceptionRange(from, to);
 
   const exception = await prisma.custodyException.create({
     data: {
@@ -132,6 +156,14 @@ export async function respondToCustodyException({
     const error = new Error('exception_not_allowed');
     error.code = 'exception_not_allowed';
     throw error;
+  }
+
+  if (approve) {
+    // Validate before persisting 'accepted' so an oversized range cannot half-apply.
+    assertExceptionRange(
+      utcDayStart(exception.fromDate),
+      utcDayStart(exception.toDate)
+    );
   }
 
   const status = approve ? 'accepted' : 'rejected';

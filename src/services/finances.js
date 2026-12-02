@@ -1,6 +1,11 @@
 import { prisma } from '../lib/prisma.js';
 import { createIntegrityHash } from '../utils/security.js';
-import { CRYPTO_KEYS, decryptOptional, encryptOptional } from './crypto.service.js';
+import {
+  CRYPTO_KEYS,
+  decryptOptional,
+  decryptOptionalSafe,
+  encryptOptional
+} from './crypto.service.js';
 import { serializeExpense } from './calendar.js';
 import { validateReceiptBase64 } from './receiptOcr.js';
 
@@ -50,7 +55,7 @@ async function assertChildrenInWorkspace(workspaceId, childIds) {
   }
 
   const found = await prisma.child.findMany({
-    where: { workspaceId, id: { in: uniqueIds } },
+    where: { workspaceId, id: { in: uniqueIds }, deletedAt: null },
     select: { id: true }
   });
 
@@ -297,10 +302,19 @@ export async function updateExpenseStatus({
   }
 
   const data = { status: to };
-  if (note !== undefined) {
+  const incomingNote = typeof note === 'string' ? note.trim() : '';
+  if (incomingNote) {
+    // Never overwrite the original expense note: append the status note with a prefix.
     // Same KEY_FINANCE encrypt path as createExpense; serialize uses decryptOptionalSafe
     // which falls back to plaintext for any legacy rows written before this fix.
-    data.note = encryptOptional(note, CRYPTO_KEYS.KEY_FINANCE);
+    const previousNote = (
+      decryptOptionalSafe(existing.note, CRYPTO_KEYS.KEY_FINANCE, '') ?? ''
+    ).trim();
+    const prefix = to === 'disputed' ? 'Spór: ' : 'Uwagi: ';
+    const merged = previousNote
+      ? `${previousNote}\n\n${prefix}${incomingNote}`
+      : incomingNote;
+    data.note = encryptOptional(merged, CRYPTO_KEYS.KEY_FINANCE);
   }
 
   const updated = await prisma.expense.update({

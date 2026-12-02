@@ -20,12 +20,13 @@ export async function generateSlotsFromSchedule(schedule, monthsAhead = GENERATI
     protectedSlots.map((slot) => utcDayStart(slot.date).toISOString())
   );
 
+  // Drop ALL schedule-sourced slots of this schedule (also outside the new range, e.g.
+  // after endDate was shortened), then recreate within [start, end).
   await prisma.custodySlot.deleteMany({
     where: {
       workspaceId: schedule.workspaceId,
       scheduleId: schedule.id,
-      source: 'schedule',
-      date: { gte: start, lt: end }
+      source: 'schedule'
     }
   });
 

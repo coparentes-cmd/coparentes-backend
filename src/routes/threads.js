@@ -95,6 +95,7 @@ router.put(
       const messageReactions = await setMessageReactionForUser({
         workspaceId: req.user.workspaceId,
         userId: req.user.id,
+        userRole: req.user.role,
         messageId,
         emoji: data.emoji ?? null
       });

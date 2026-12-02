@@ -11,6 +11,13 @@ import { optionalEntityIdSchema, parseEntityId } from '../utils/ids.js';
 
 const router = express.Router();
 
+/** Any string `new Date()` can parse into a real instant; rejects 'abc', '' etc. */
+const validDateString = z
+  .string()
+  .refine((value) => value.trim() !== '' && !Number.isNaN(new Date(value).getTime()), {
+    message: 'invalid_date'
+  });
+
 router.use(requireAuth);
 
 // Specific path before any future /:id routes (Flutter: downloadExport)
@@ -52,8 +59,8 @@ router.post('/', requireParentRole, async (req, res, next) => {
   try {
     const schema = z.object({
       type: z.enum(['messages', 'calendar', 'finances', 'fullPack']),
-      fromDate: z.string(),
-      toDate: z.string(),
+      fromDate: validDateString,
+      toDate: validDateString,
       threadId: optionalEntityIdSchema
     });
     const data = schema.parse(req.body);
