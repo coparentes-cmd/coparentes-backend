@@ -91,7 +91,8 @@ router.post('/expenses', requireParentRole, async (req, res, next) => {
       receiptUrl: z.string().nullable().optional(),
       receiptContentBase64: z.string().nullable().optional(),
       receiptMimeType: z.string().max(100).nullable().optional(),
-      note: z.string().max(2000).nullable().optional()
+      note: z.string().max(2000).nullable().optional(),
+      clientExpenseId: entityIdSchema.optional()
     });
     const data = schema.parse(req.body);
 

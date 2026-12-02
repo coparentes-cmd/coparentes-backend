@@ -252,7 +252,8 @@ router.post('/:threadId/messages', requireParentOrChildMessage, async (req, res,
       .object({
         content: z.string().max(8000).optional().default(''),
         tone: z.enum(['neutral', 'tense', 'aggressive', 'positive']).optional(),
-        attachments: z.array(attachmentSchema).max(3).optional()
+        attachments: z.array(attachmentSchema).max(3).optional(),
+        clientMessageId: entityIdSchema.optional()
       })
       .superRefine((value, ctx) => {
         const hasText = String(value.content ?? '').trim().length > 0;
@@ -274,7 +275,8 @@ router.post('/:threadId/messages', requireParentOrChildMessage, async (req, res,
       sender: req.user,
       content: data.content ?? '',
       tone: data.tone ?? 'neutral',
-      attachments: data.attachments ?? []
+      attachments: data.attachments ?? [],
+      clientMessageId: data.clientMessageId
     });
 
     if (!thread) {

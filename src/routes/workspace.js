@@ -48,7 +48,9 @@ const childUserIdParamSchema = z.object({
 
 router.get('/current', requireAuth, async (req, res, next) => {
   try {
-    const workspace = await getWorkspaceGraph(req.user.workspaceId);
+    const workspace = await getWorkspaceGraph(req.user.workspaceId, {
+      viewerRole: req.user.role
+    });
     if (!workspace) {
       return res.status(404).json({ error: 'workspace_not_found' });
     }

@@ -76,8 +76,20 @@ export async function createExpense({
   receiptUrl,
   receiptContentBase64,
   receiptMimeType,
-  note
+  note,
+  clientExpenseId
 }) {
+  // Idempotent replay after client timeout: same client id → same row.
+  if (clientExpenseId) {
+    const existing = await prisma.expense.findFirst({
+      where: { id: clientExpenseId, workspaceId },
+      include: expenseChildrenInclude
+    });
+    if (existing) {
+      return serializeExpense(existing);
+    }
+  }
+
   const payer = await prisma.user.findFirst({
     where: { id: paidBy, workspaceId }
   });
@@ -117,8 +129,19 @@ export async function createExpense({
   };
 
   const row = await prisma.$transaction(async (tx) => {
+    if (clientExpenseId) {
+      const raced = await tx.expense.findFirst({
+        where: { id: clientExpenseId, workspaceId },
+        include: expenseChildrenInclude
+      });
+      if (raced) {
+        return raced;
+      }
+    }
+
     const created = await tx.expense.create({
       data: {
+        ...(clientExpenseId ? { id: clientExpenseId } : {}),
         workspaceId,
         title: encryptOptional(title, CRYPTO_KEYS.KEY_FINANCE),
         amount: roundedAmount,

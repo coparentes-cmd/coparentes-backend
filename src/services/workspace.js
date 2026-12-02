@@ -317,7 +317,15 @@ export async function updateWorkspaceName({ workspaceId, name }) {
   return { workspace: await getWorkspaceGraph(row.id) };
 }
 
-export async function getWorkspaceGraph(workspaceId) {
+/**
+ * @param {string} workspaceId
+ * @param {{ viewerRole?: string }} [options]
+ *   When viewerRole === 'child', invite codes are redacted and parent invite
+ *   codes are NOT refreshed (child reads must not rotate codes).
+ */
+export async function getWorkspaceGraph(workspaceId, { viewerRole } = {}) {
+  const isChildViewer = viewerRole === 'child';
+
   let workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     include: {
@@ -339,7 +347,7 @@ export async function getWorkspaceGraph(workspaceId) {
   }
 
   const hasParentB = workspace.users.some((member) => member.role === 'parentB');
-  if (!hasParentB && isParentInviteExpired(workspace)) {
+  if (!isChildViewer && !hasParentB && isParentInviteExpired(workspace)) {
     await refreshParentInviteCode(workspaceId);
     workspace = await prisma.workspace.findUnique({
       where: { id: workspaceId },
@@ -362,23 +370,32 @@ export async function getWorkspaceGraph(workspaceId) {
     return null;
   }
 
+  const children = workspace.children.map((child) => {
+    const serialized = serializeChild(child);
+    if (isChildViewer) {
+      return { ...serialized, inviteCode: null };
+    }
+    return serialized;
+  });
+
   return {
     id: workspace.id,
     name: workspace.name,
-    inviteCode: workspace.inviteCode,
-    inviteCodeExpiresAt: workspace.inviteCodeExpiresAt
-      ? workspace.inviteCodeExpiresAt.toISOString()
-      : null,
-    childInviteCode: workspace.childInviteCode,
+    inviteCode: isChildViewer ? null : workspace.inviteCode,
+    inviteCodeExpiresAt:
+      isChildViewer || !workspace.inviteCodeExpiresAt
+        ? null
+        : workspace.inviteCodeExpiresAt.toISOString(),
+    childInviteCode: isChildViewer ? null : workspace.childInviteCode,
     createdAt: workspace.createdAt.toISOString(),
     members: workspace.users.map(serializeUser),
-    children: workspace.children.map(serializeChild)
+    children
   };
 }
 
 export async function buildAuthPayload(user) {
   const workspace = user.workspaceId
-    ? await getWorkspaceGraph(user.workspaceId)
+    ? await getWorkspaceGraph(user.workspaceId, { viewerRole: user.role })
     : null;
 
   if (!workspace) {

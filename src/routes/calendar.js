@@ -373,6 +373,9 @@ router.post('/swaps/:swapId/respond', requireParentRole, async (req, res, next) 
     if (error?.code === 'swap_not_allowed') {
       return res.status(403).json({ error: 'swap_not_allowed' });
     }
+    if (error?.code === 'swap_not_pending') {
+      return res.status(409).json({ error: 'swap_not_pending' });
+    }
     if (error?.name === 'ZodError' || error?.code === 'invalid_id') {
       return res.status(400).json({ error: 'invalid_request' });
     }
