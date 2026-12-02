@@ -392,12 +392,17 @@ export async function listSettlements({ workspaceId }) {
   return rows.map(serializeSettlement);
 }
 
-/** Pure balance helper for invariant tests: accepted ∪ settled, full amount signed for viewer. */
+/**
+ * Pure balance helper (tests + reports): only `accepted`.
+ * Effect = amount * splitRatio (other parent's share); viewer paid → +share.
+ */
 export function signedBalanceFromExpenses(expenses, viewerId) {
   let sum = 0;
   for (const e of expenses) {
-    if (e.status !== 'accepted' && e.status !== 'settled') continue;
-    sum += e.paidById === viewerId || e.paidBy === viewerId ? Number(e.amount) : -Number(e.amount);
+    if (e.status !== 'accepted') continue;
+    const share = roundMoney(Number(e.amount) * Number(e.splitRatio ?? 0.5));
+    const paidBy = e.paidById ?? e.paidBy;
+    sum += paidBy === viewerId ? share : -share;
   }
   return roundMoney(sum);
 }
