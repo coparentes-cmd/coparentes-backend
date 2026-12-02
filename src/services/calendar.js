@@ -362,6 +362,25 @@ export async function respondToSwapRequest({
     throw error;
   }
 
+  // Atomic claim: only one concurrent respond wins when status is still pending.
+  const updated = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.swapRequest.updateMany({
+      where: { id: swapId, workspaceId, status: 'pending' },
+      data: {
+        status,
+        responseNote: responseNote ?? null
+      }
+    });
+    if (claimed.count !== 1) {
+      const error = new Error('swap_not_pending');
+      error.code = 'swap_not_pending';
+      throw error;
+    }
+    return tx.swapRequest.findFirstOrThrow({
+      where: { id: swapId, workspaceId }
+    });
+  });
+
   if (status === 'accepted') {
     await applyAcceptedSwapToCalendar({
       workspaceId,
@@ -369,14 +388,6 @@ export async function respondToSwapRequest({
       proposedDate: existing.proposedDate
     });
   }
-
-  const updated = await prisma.swapRequest.update({
-    where: { id: existing.id },
-    data: {
-      status,
-      responseNote: responseNote ?? null
-    }
-  });
 
   const serialized = serializeSwapRequest(updated);
 

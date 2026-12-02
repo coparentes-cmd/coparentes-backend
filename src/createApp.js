@@ -58,7 +58,8 @@ export function createApp() {
     stripeWebhookHandler
   );
 
-  app.use(express.json({ limit: '1mb' }));
+  // Documents allow up to 5 MB binary (~6.7 MB base64); 8mb covers JSON envelope.
+  app.use(express.json({ limit: '8mb' }));
   // Strip MongoDB / query-operator keys ($gt, $ne, …) from body, query, params.
   app.use(
     mongoSanitize({
@@ -164,6 +165,15 @@ export function createApp() {
         error: 'invalid_request',
         details: typeof error.flatten === 'function' ? error.flatten() : undefined
       });
+    }
+
+    // express.json body limit (and similar) — do not mask as 500.
+    if (
+      error?.type === 'entity.too.large' ||
+      error?.status === 413 ||
+      error?.statusCode === 413
+    ) {
+      return res.status(413).json({ error: 'payload_too_large' });
     }
 
     console.error(error);

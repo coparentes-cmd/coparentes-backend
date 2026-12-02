@@ -9,7 +9,7 @@ import {
   isAllowedDocumentCategory,
   listDocuments
 } from '../services/documents.js';
-import { optionalEntityIdSchema, parseEntityId } from '../utils/ids.js';
+import { entityIdSchema, optionalEntityIdSchema, parseEntityId } from '../utils/ids.js';
 
 const router = express.Router();
 
@@ -87,7 +87,8 @@ router.post('/', requireParentRole, async (req, res, next) => {
       mimeType: z.string().trim().min(1).max(120).nullable().optional(),
       // fileUrl intentionally omitted — create accepts contentBase64 only;
       // legacy rows with fileUrl still serialize/read normally.
-      contentBase64: z.string().max(7_500_000).nullable().optional()
+      contentBase64: z.string().max(7_500_000).nullable().optional(),
+      clientDocumentId: entityIdSchema.optional()
     });
     const data = schema.parse(req.body);
 

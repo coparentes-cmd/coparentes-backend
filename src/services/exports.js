@@ -47,9 +47,10 @@ async function buildExportPayload({
   type,
   threadId,
   fromDate,
-  toDate
+  toDate,
+  viewerRole
 }) {
-  const workspace = await getWorkspaceGraph(workspaceId);
+  const workspace = await getWorkspaceGraph(workspaceId, { viewerRole });
   let items = [];
 
   if (type === 'messages') {
@@ -111,12 +112,17 @@ export async function createExportJob({
   toDate,
   threadId
 }) {
+  const requester = await prisma.user.findUnique({
+    where: { id: requestedById },
+    select: { role: true }
+  });
   const payload = await buildExportPayload({
     workspaceId,
     type,
     threadId: threadId ?? null,
     fromDate,
-    toDate
+    toDate,
+    viewerRole: requester?.role
   });
   const manifestHash = createIntegrityHash(payload);
   const exportId = crypto.randomUUID();

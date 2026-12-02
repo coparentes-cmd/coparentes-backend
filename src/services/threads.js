@@ -444,10 +444,25 @@ export async function addMessageToThread({
   sender,
   content,
   tone = 'neutral',
-  attachments = []
+  attachments = [],
+  clientMessageId
 }) {
   const safeThreadId = requireEntityId(threadId, 'threadId');
   const safeWorkspaceId = requireEntityId(workspaceId, 'workspaceId');
+
+  if (clientMessageId) {
+    const existing = await prisma.message.findFirst({
+      where: {
+        id: clientMessageId,
+        workspaceId: safeWorkspaceId,
+        threadId: safeThreadId
+      },
+      select: { id: true }
+    });
+    if (existing) {
+      return getThreadById(workspaceId, threadId, sender.id, sender.role);
+    }
+  }
 
   const thread = await prisma.thread.findFirst({
     where: { id: safeThreadId, workspaceId: safeWorkspaceId }
@@ -487,6 +502,7 @@ export async function addMessageToThread({
   await prisma.$transaction([
     prisma.message.create({
       data: {
+        ...(clientMessageId ? { id: clientMessageId } : {}),
         threadId: thread.id,
         workspaceId,
         senderId: sender.id,

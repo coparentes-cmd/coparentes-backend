@@ -88,8 +88,19 @@ export async function createDocument({
   childId,
   fileName,
   mimeType,
-  contentBase64
+  contentBase64,
+  clientDocumentId
 }) {
+  if (clientDocumentId) {
+    const existing = await prisma.document.findFirst({
+      where: { id: clientDocumentId, workspaceId },
+      include: { child: true }
+    });
+    if (existing) {
+      return serializeDocument(existing);
+    }
+  }
+
   if (!isAllowedDocumentCategory(category)) {
     const error = new Error('invalid_document_category');
     error.code = 'invalid_document_category';
@@ -128,6 +139,7 @@ export async function createDocument({
 
   const row = await prisma.document.create({
     data: {
+      ...(clientDocumentId ? { id: clientDocumentId } : {}),
       workspaceId,
       uploadedById,
       title,

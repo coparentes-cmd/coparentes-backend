@@ -177,7 +177,9 @@ router.get('/partnership', requireAuth, async (req, res, next) => {
       return res.status(200).json({ partnerships: [] });
     }
 
-    const workspace = await getWorkspaceGraph(req.user.workspaceId);
+    const workspace = await getWorkspaceGraph(req.user.workspaceId, {
+      viewerRole: req.user.role
+    });
     const partners = workspace.members.filter((member) => member.id !== req.user.id);
 
     return res.status(200).json({
