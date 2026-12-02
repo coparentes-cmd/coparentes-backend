@@ -98,7 +98,7 @@ export async function createDocument({
 
   if (childId) {
     const child = await prisma.child.findFirst({
-      where: { id: childId, workspaceId }
+      where: { id: childId, workspaceId, deletedAt: null }
     });
     if (!child) {
       const error = new Error('child_not_found');

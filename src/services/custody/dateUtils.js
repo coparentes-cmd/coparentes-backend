@@ -40,5 +40,15 @@ export function addUtcMonths(date, months) {
 }
 
 export function custodianLabel(role) {
-  return role === 'parentA' ? 'Mama' : 'Tata';
+  return role === 'parentA' ? 'Rodzic A' : 'Rodzic B';
+}
+
+/** Longest custody exception range accepted (days, inclusive). */
+export const MAX_EXCEPTION_RANGE_DAYS = 366;
+
+export function isValidDateInput(value) {
+  if (value == null || value === '') {
+    return false;
+  }
+  return !Number.isNaN(new Date(value).getTime());
 }

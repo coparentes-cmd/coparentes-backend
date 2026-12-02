@@ -4,7 +4,7 @@ export {
   serializeCustodySchedule,
   serializeCustodyException
 } from './custody/serialization.js';
-export { getActiveOrPendingSchedule } from './custody/persistence.js';
+export { getActiveOrPendingSchedule, getActiveSchedule } from './custody/persistence.js';
 export { generateSlotsFromSchedule } from './custody/slotGeneration.js';
 export {
   proposeCustodySchedule,

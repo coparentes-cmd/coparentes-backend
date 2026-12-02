@@ -207,12 +207,24 @@ export async function handleStripeWebhookEvent(event) {
     case 'customer.subscription.updated':
     case 'customer.subscription.created':
     case 'customer.subscription.deleted': {
-      let subscription = event.data.object;
-      // Thin / partial webhook payloads may omit current_period_end — refresh.
-      if (!subscription.current_period_end && subscription.id) {
-        const stripe = getStripe();
-        if (stripe) {
-          subscription = await stripe.subscriptions.retrieve(subscription.id);
+      const eventSubscription = event.data.object;
+      const isDeleted = event.type === 'customer.subscription.deleted';
+      let subscription = eventSubscription;
+      // Webhooks can arrive out of order (e.g. a late `updated` after `deleted`):
+      // never trust the event snapshot — always apply the latest state from Stripe.
+      const stripe = getStripe();
+      if (stripe && eventSubscription?.id) {
+        try {
+          subscription = await stripe.subscriptions.retrieve(eventSubscription.id);
+        } catch (error) {
+          if (isDeleted) {
+            // Subscription may no longer be retrievable; the deleted event itself is authoritative.
+            console.error('[stripe webhook] retrieve failed for deleted subscription:', error?.message);
+            subscription = eventSubscription;
+          } else {
+            // Let Stripe retry rather than restoring access from a possibly stale snapshot.
+            throw error;
+          }
         }
       }
       await applySubscriptionToUser(subscription);

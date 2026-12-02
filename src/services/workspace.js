@@ -163,13 +163,15 @@ export async function findWorkspaceByChildInviteCode(childInviteCode) {
 
 export async function findChildByInviteCode(inviteCode) {
   const code = inviteCode.trim().toUpperCase();
-  return prisma.child.findUnique({
+  const child = await prisma.child.findUnique({
     where: { inviteCode: code },
     include: {
       workspace: true,
       linkedAccount: true
     }
   });
+  // Soft-deleted profiles are invisible (their code is also rewritten on delete).
+  return child && !child.deletedAt ? child : null;
 }
 
 export async function getChildJoinPreview(childInviteCode) {
@@ -197,7 +199,7 @@ export async function getChildJoinPreview(childInviteCode) {
   }
 
   const children = await prisma.child.findMany({
-    where: { workspaceId: workspace.id },
+    where: { workspaceId: workspace.id, deletedAt: null },
     orderBy: { name: 'asc' },
     include: { linkedAccount: { select: { id: true } } }
   });
@@ -210,6 +212,27 @@ export async function getChildJoinPreview(childInviteCode) {
       hasAccount: row.linkedAccount != null
     }))
   };
+}
+
+/**
+ * Who may add / remove children: parentA, or parentB when the workspace has no
+ * living parentA (e.g. parentA deleted their account).
+ */
+export async function canManageChildrenRoles(user, client = prisma) {
+  if (!user?.workspaceId) {
+    return false;
+  }
+  if (user.role === 'parentA') {
+    return true;
+  }
+  if (user.role !== 'parentB') {
+    return false;
+  }
+  const livingParentA = await client.user.findFirst({
+    where: { workspaceId: user.workspaceId, role: 'parentA', deletedAt: null },
+    select: { id: true }
+  });
+  return livingParentA == null;
 }
 
 export async function createChild({
@@ -245,7 +268,7 @@ export async function updateChild({
   school
 }) {
   const existing = await prisma.child.findFirst({
-    where: { id: childId, workspaceId },
+    where: { id: childId, workspaceId, deletedAt: null },
     include: { linkedAccount: { select: { id: true } } }
   });
   if (!existing) {
@@ -278,7 +301,7 @@ export async function updateChild({
 
 export async function deleteChild({ workspaceId, childId }) {
   const existing = await prisma.child.findFirst({
-    where: { id: childId, workspaceId },
+    where: { id: childId, workspaceId, deletedAt: null },
     include: { linkedAccount: true }
   });
   if (!existing) {
@@ -297,7 +320,21 @@ export async function deleteChild({ workspaceId, childId }) {
         }
       });
     }
-    await tx.child.delete({ where: { id: childId } });
+    // Soft-delete: keep the row so ExpenseChild / Expense / Document history is
+    // not lost to onDelete: Cascade. Name is anonymised, invite code is rewritten
+    // (frees the code, blocks re-join), sessions of the linked account are dropped.
+    if (existing.linkedAccount) {
+      await tx.session.deleteMany({ where: { userId: existing.linkedAccount.id } });
+    }
+    await tx.child.update({
+      where: { id: childId },
+      data: {
+        deletedAt: new Date(),
+        name: encryptOptional('Usunięte dziecko', CRYPTO_KEYS.KEY_GENERAL),
+        school: null,
+        inviteCode: `DELETED-${childId}`
+      }
+    });
   });
 
   return { ok: true };
@@ -326,6 +363,7 @@ export async function getWorkspaceGraph(workspaceId) {
         orderBy: { createdAt: 'asc' }
       },
       children: {
+        where: { deletedAt: null },
         orderBy: { name: 'asc' },
         include: {
           linkedAccount: { select: { id: true } }
@@ -349,6 +387,7 @@ export async function getWorkspaceGraph(workspaceId) {
           orderBy: { createdAt: 'asc' }
         },
         children: {
+          where: { deletedAt: null },
           orderBy: { name: 'asc' },
           include: {
             linkedAccount: { select: { id: true } }
