@@ -132,6 +132,23 @@ describe(
         }
       });
       assert.equal(ok.status, 200, JSON.stringify(ok.json));
+      assert.equal(ok.json.success, true);
+      assert.equal(typeof ok.json.token, 'string');
+      assert.ok(ok.json.token.length > 10);
+      assert.equal(ok.json.user?.id, userId);
+      assert.ok(ok.json.workspace?.id);
+
+      // Previous bearer is revoked; new token from the response stays valid.
+      const oldSession = await request(server, 'GET', '/api/auth/session', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      assert.equal(oldSession.status, 401);
+      assert.equal(oldSession.json?.error, 'invalid_session');
+
+      const newSession = await request(server, 'GET', '/api/auth/session', {
+        headers: { Authorization: `Bearer ${ok.json.token}` }
+      });
+      assert.equal(newSession.status, 200, JSON.stringify(newSession.json));
 
       const after = await prisma.user.findUnique({
         where: { id: userId },
