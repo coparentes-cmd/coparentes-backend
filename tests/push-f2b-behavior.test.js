@@ -18,6 +18,7 @@ import { listen, request, dbReady } from './helpers/http.js';
 import { prisma } from '../src/lib/prisma.js';
 import {
   sendPushToUser,
+  notifyParentsOfNewMessage,
   __resetFirebaseAdminForTests
 } from '../src/services/push.service.js';
 
@@ -313,6 +314,107 @@ describe('F2b push behavior', { skip: !(await dbReady()) }, () => {
       });
       assert.equal(result.attempted, 2);
       assert.equal(result.stubbed, true);
+    } finally {
+      __resetFirebaseAdminForTests();
+      if (prevJson !== undefined) {
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevJson;
+      } else {
+        delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      }
+      if (prevFile !== undefined) {
+        process.env.FIREBASE_SERVICE_ACCOUNT_FILE = prevFile;
+      } else {
+        delete process.env.FIREBASE_SERVICE_ACCOUNT_FILE;
+      }
+    }
+  });
+
+  it('sendPushToUser skips sim-stub tokens', async () => {
+    const email = `f2b-sim-skip-${Date.now()}@test.coparentes.app`;
+    testEmails.push(email);
+    const workspace = await prisma.workspace.create({
+      data: {
+        name: 'F2b sim skip WS',
+        inviteCode: `SIM${Date.now()}`,
+        childInviteCode: `CHSIM${Date.now()}`
+      }
+    });
+    const user = await prisma.user.create({
+      data: {
+        email,
+        name: 'F2b Sim Skip',
+        passwordHash: 'x',
+        role: 'parentA',
+        workspaceId: workspace.id
+      }
+    });
+    await prisma.devicePushToken.create({
+      data: { userId: user.id, token: 'sim-stub-ios', platform: 'ios' }
+    });
+    __resetFirebaseAdminForTests();
+    const result = await sendPushToUser({
+      userId: user.id,
+      title: 'Stub skip',
+      body: 'should not attempt'
+    });
+    assert.deepEqual(result, { attempted: 0, stubbed: false });
+  });
+
+  it('notifyParentsOfNewMessage stubs to the other parent only', async () => {
+    const stamp = Date.now();
+    const emailA = `f2b-msg-a-${stamp}@test.coparentes.app`;
+    const emailB = `f2b-msg-b-${stamp}@test.coparentes.app`;
+    testEmails.push(emailA, emailB);
+    const workspace = await prisma.workspace.create({
+      data: {
+        name: 'F2b msg WS',
+        inviteCode: `MSG${stamp}`,
+        childInviteCode: `CHMSG${stamp}`
+      }
+    });
+    const parentA = await prisma.user.create({
+      data: {
+        email: emailA,
+        name: 'F2b ParentA',
+        passwordHash: 'x',
+        role: 'parentA',
+        workspaceId: workspace.id
+      }
+    });
+    const parentB = await prisma.user.create({
+      data: {
+        email: emailB,
+        name: 'F2b ParentB',
+        passwordHash: 'x',
+        role: 'parentB',
+        workspaceId: workspace.id
+      }
+    });
+
+    await prisma.devicePushToken.create({
+      data: {
+        userId: parentB.id,
+        token: fcm('parentb'),
+        platform: 'ios'
+      }
+    });
+
+    const prevJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const prevFile = process.env.FIREBASE_SERVICE_ACCOUNT_FILE;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_FILE;
+    __resetFirebaseAdminForTests();
+
+    try {
+      const result = await notifyParentsOfNewMessage({
+        workspaceId: workspace.id,
+        senderId: parentA.id,
+        threadId: 'thread-test-1',
+        body: 'Nowa wiadomość od Test'
+      });
+      assert.equal(result.recipients, 1);
+      assert.equal(result.results?.[0]?.attempted, 1);
+      assert.equal(result.results?.[0]?.stubbed, true);
     } finally {
       __resetFirebaseAdminForTests();
       if (prevJson !== undefined) {

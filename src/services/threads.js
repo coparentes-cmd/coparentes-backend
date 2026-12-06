@@ -4,6 +4,7 @@ import { requireEntityId } from '../utils/ids.js';
 import { CRYPTO_KEYS, decryptOptionalSafe, encryptOptional } from './crypto.service.js';
 import { serializeThread } from './serializers.js';
 import { listParentUserIds } from './workspace.js';
+import { notifyParentsOfNewMessage } from './push.service.js';
 import {
   normalizeAttachments,
   parseStoredAttachments,
@@ -523,6 +524,15 @@ export async function addMessageToThread({
     })
   ]);
 
+  // Fire-and-forget: never block/fail the message response on push.
+  void notifyParentsOfNewMessage({
+    workspaceId: safeWorkspaceId,
+    senderId: sender.id,
+    threadId: thread.id,
+    body: `Nowa wiadomość od ${senderName}`,
+    data: { messageType: MESSAGE_TYPE_USER }
+  });
+
   return getThreadById(workspaceId, thread.id, sender.id, sender.role);
 }
 
@@ -597,6 +607,18 @@ export async function addSystemMessageToThread({
       data: { lastActivity: sentAt }
     })
   ]);
+
+  const preview =
+    trimmedContent.length > 120
+      ? `${trimmedContent.slice(0, 117)}…`
+      : trimmedContent;
+  void notifyParentsOfNewMessage({
+    workspaceId: safeWorkspaceId,
+    senderId: sender.id,
+    threadId: thread.id,
+    body: preview || 'Nowe powiadomienie',
+    data: { messageType: MESSAGE_TYPE_SYSTEM }
+  });
 
   return getThreadById(safeWorkspaceId, thread.id, sender.id, sender.role);
 }
