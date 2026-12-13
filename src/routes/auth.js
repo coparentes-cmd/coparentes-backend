@@ -138,10 +138,16 @@ const joinSchema = z
     name: z.string().min(2),
     email: z.string().trim().toLowerCase().email(),
     password: z.string().min(PASSWORD_MIN_LENGTH),
-    childProfileId: z.string().optional()
+    childProfileId: z.string().optional(),
+    // Required (and verified against the child profile) for childInviteCode joins.
+    dateOfBirth: z.string().datetime().optional()
   })
   .refine((data) => data.inviteCode || data.childInviteCode, {
     message: 'invite_code_required'
+  })
+  .refine((data) => !data.childInviteCode || Boolean(data.dateOfBirth), {
+    message: 'date_of_birth_required',
+    path: ['dateOfBirth']
   });
 
 const childJoinPreviewSchema = z.object({

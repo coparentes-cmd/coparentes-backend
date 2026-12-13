@@ -52,7 +52,7 @@ function childAccountEmail(childProfileId) {
 
 async function findChildByDateOfBirth(workspaceId, dateOfBirth) {
   const children = await prisma.child.findMany({
-    where: { workspaceId },
+    where: { workspaceId, deletedAt: null },
     include: { linkedAccount: true }
   });
 
@@ -225,8 +225,21 @@ export async function authenticateChildLogin({
     return { error: 'invalid_request', status: 400 };
   }
 
+  // Narrow by UTC calendar day in SQL first; only then decrypt names (names are encrypted).
+  const dayStart = new Date(
+    Date.UTC(
+      dateOfBirth.getUTCFullYear(),
+      dateOfBirth.getUTCMonth(),
+      dateOfBirth.getUTCDate(),
+      0, 0, 0, 0
+    )
+  );
+  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+
   const candidates = await prisma.child.findMany({
     where: {
+      deletedAt: null,
+      dateOfBirth: { gte: dayStart, lt: dayEnd },
       linkedAccount: {
         is: { role: 'child', deletedAt: null }
       }
@@ -267,7 +280,8 @@ export async function joinWorkspace({
   name,
   email,
   password,
-  childProfileId
+  childProfileId,
+  dateOfBirth: dateOfBirthRaw
 }) {
   const existing = await prisma.user.findUnique({
     where: { email }
@@ -277,6 +291,13 @@ export async function joinWorkspace({
   }
 
   const isChildJoin = Boolean(childInviteCode);
+  let childJoinDateOfBirth = null;
+  if (isChildJoin) {
+    childJoinDateOfBirth = parseDateOfBirth(dateOfBirthRaw);
+    if (!childJoinDateOfBirth) {
+      return { error: 'invalid_date_of_birth', status: 400 };
+    }
+  }
   const workspace = isChildJoin
     ? await findWorkspaceByChildInviteCode(childInviteCode)
     : await findWorkspaceByInviteCode(inviteCode);
@@ -299,12 +320,17 @@ export async function joinWorkspace({
     }
 
     const childProfile = await prisma.child.findFirst({
-      where: { id: childProfileId, workspaceId: workspace.id },
+      where: { id: childProfileId, workspaceId: workspace.id, deletedAt: null },
       include: { linkedAccount: true }
     });
 
     if (!childProfile) {
       return { error: 'child_not_found', status: 400 };
+    }
+
+    // Same DOB gate as resolveChildProfileForAccess (invite code alone is not enough).
+    if (!isSameCalendarDay(childProfile.dateOfBirth, childJoinDateOfBirth)) {
+      return { error: 'child_dob_mismatch', status: 400 };
     }
 
     if (childProfile.linkedAccount) {

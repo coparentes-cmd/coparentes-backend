@@ -246,6 +246,8 @@ model Child {
   /// Unikalny kod zaproszenia dla tego profilu dziecka (dołączanie / ponowne logowanie).
   inviteCode  String    @unique
   createdAt   DateTime  @default(now())
+  /// Soft-delete: row kept so Expense / ExpenseChild / Document history survives.
+  deletedAt   DateTime?
 
   threads Thread[]
 

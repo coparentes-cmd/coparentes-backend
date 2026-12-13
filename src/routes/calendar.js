@@ -19,6 +19,30 @@ import {
 } from '../services/custodySchedule.js';
 import { optionalEntityIdSchema, parseEntityId } from '../utils/ids.js';
 
+/** Any string `new Date()` can parse into a real instant; rejects 'abc', '' etc. */
+const validDateString = z
+  .string()
+  .refine((value) => value.trim() !== '' && !Number.isNaN(new Date(value).getTime()), {
+    message: 'invalid_date'
+  });
+
+/** Child accounts must not see parents' free-text reasons / notes (swaps, exceptions). */
+function redactSnapshotForChild(snapshot) {
+  return {
+    ...snapshot,
+    swapRequests: (snapshot.swapRequests ?? []).map((swap) => ({
+      ...swap,
+      reason: null,
+      responseNote: null
+    })),
+    custodyExceptions: (snapshot.custodyExceptions ?? []).map((exception) => ({
+      ...exception,
+      reason: null,
+      responseNote: null
+    }))
+  };
+}
+
 const router = express.Router();
 
 const weekPatternSchema = z
@@ -64,7 +88,9 @@ router.use(requireAuth);
 router.get('/', async (req, res, next) => {
   try {
     const snapshot = await getCalendarSnapshot(req.user.workspaceId);
-    return res.json(snapshot);
+    return res.json(
+      req.user.role === 'child' ? redactSnapshotForChild(snapshot) : snapshot
+    );
   } catch (error) {
     return next(error);
   }
@@ -74,8 +100,8 @@ router.post('/schedules', requireParentRole, async (req, res, next) => {
   try {
     const schema = z.object({
       patternType: z.enum(['weekAlternating', 'everyOtherWeekend', 'customWeek']),
-      startDate: z.string(),
-      endDate: z.string().nullable().optional(),
+      startDate: validDateString,
+      endDate: validDateString.nullable().optional(),
       weekA: weekPatternSchema.optional(),
       weekB: weekPatternSchema.optional(),
       weekInterval: z.number().int().min(1).max(52).optional(),
@@ -144,8 +170,8 @@ router.post('/schedules/:scheduleId/respond', requireParentRole, async (req, res
 router.post('/exceptions', requireParentRole, async (req, res, next) => {
   try {
     const schema = z.object({
-      fromDate: z.string(),
-      toDate: z.string().optional(),
+      fromDate: validDateString,
+      toDate: validDateString.optional(),
       custodian: z.enum(['parentA', 'parentB']),
       exceptionType: z.enum(['singleDay', 'range', 'holiday']).optional(),
       reason: z.string().max(1000).nullable().optional()
@@ -208,6 +234,9 @@ router.post('/exceptions/:exceptionId/respond', requireParentRole, async (req, r
     }
     if (error?.code === 'exception_not_pending') {
       return res.status(409).json({ error: 'exception_not_pending' });
+    }
+    if (error?.code === 'invalid_date_range') {
+      return res.status(400).json({ error: 'invalid_date_range' });
     }
     if (error?.name === 'ZodError' || error?.code === 'invalid_id') {
       return res.status(400).json({ error: 'invalid_request' });
@@ -282,6 +311,7 @@ router.patch('/events/:eventId', requireParentRole, async (req, res, next) => {
     const event = await updateCalendarEvent({
       workspaceId: req.user.workspaceId,
       eventId,
+      requester: req.user,
       ...data
     });
 
@@ -289,6 +319,9 @@ router.patch('/events/:eventId', requireParentRole, async (req, res, next) => {
   } catch (error) {
     if (error?.code === 'event_not_found') {
       return res.status(404).json({ error: 'event_not_found' });
+    }
+    if (error?.code === 'forbidden') {
+      return res.status(403).json({ error: 'forbidden' });
     }
     if (error?.code === 'child_not_found') {
       return res.status(400).json({ error: 'child_not_found' });

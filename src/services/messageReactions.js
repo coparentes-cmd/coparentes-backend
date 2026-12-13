@@ -1,5 +1,6 @@
 import { prisma } from '../lib/prisma.js';
 import { requireEntityId } from '../utils/ids.js';
+import { canUserAccessThread } from './threads.js';
 
 /** WhatsApp-style quick reactions (fixed set). */
 export const ALLOWED_MESSAGE_REACTIONS = Object.freeze([
@@ -79,6 +80,7 @@ export async function listMessageReactionsForThreads({
 export async function setMessageReactionForUser({
   workspaceId,
   userId,
+  userRole = 'parentA',
   messageId,
   emoji
 }) {
@@ -92,6 +94,18 @@ export async function setMessageReactionForUser({
   });
 
   if (!message) {
+    const error = new Error('message_not_found');
+    error.code = 'message_not_found';
+    throw error;
+  }
+
+  // Same audience rule as reading the thread (child: family threads only).
+  // Reported as message_not_found so thread existence is not leaked.
+  const thread = await prisma.thread.findFirst({
+    where: { id: message.threadId, workspaceId: safeWorkspaceId },
+    select: { id: true, audience: true }
+  });
+  if (!thread || !canUserAccessThread(userRole, thread)) {
     const error = new Error('message_not_found');
     error.code = 'message_not_found';
     throw error;

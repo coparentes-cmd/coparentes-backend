@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
 import { requireParentRole } from '../middleware/rbac.js';
 import {
+  canManageChildrenRoles,
   createChild,
   deleteChild,
   getWorkspaceGraph,
@@ -62,7 +63,7 @@ router.get('/current', requireAuth, async (req, res, next) => {
 
 router.post('/children', requireAuth, async (req, res, next) => {
   try {
-    if (req.user.role !== 'parentA') {
+    if (!(await canManageChildrenRoles(req.user))) {
       return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -155,7 +156,7 @@ const deleteChildBodySchema = z.object({
  */
 router.post('/children/:childId/delete', requireAuth, async (req, res, next) => {
   try {
-    if (req.user.role !== 'parentA') {
+    if (!(await canManageChildrenRoles(req.user))) {
       return res.status(403).json({ error: 'forbidden' });
     }
 
