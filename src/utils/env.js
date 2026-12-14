@@ -62,7 +62,9 @@ export const env = {
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
   stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY || '',
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
-  stripePriceId: process.env.STRIPE_PRICE_ID || ''
+  stripePriceId: process.env.STRIPE_PRICE_ID || '',
+  // F3/F5 IAP — schema ready; keep false until App Store / Play (F5)
+  iapEnabled: process.env.IAP_ENABLED === 'true'
 };
 
 export function validateProductionEnv() {

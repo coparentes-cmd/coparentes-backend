@@ -209,6 +209,7 @@ model User {
   messageUserTags   MessageUserTag[]
   messageReactions  MessageReaction[]
   devicePushTokens  DevicePushToken[]
+  storePurchases    StorePurchase[]
 
   @@index([email])
   @@index([workspaceId])
@@ -478,6 +479,42 @@ model DevicePushToken {
   updatedAt DateTime     @updatedAt
 
   @@index([userId])
+}
+
+/// App Store / Play purchase ledger (F3 schema; runtime off until F5).
+/// Wired only when IAP_ENABLED=true — see docs/iap-schema.md.
+enum StorePurchasePlatform {
+  apple
+  google
+}
+
+enum StorePurchaseStatus {
+  pending
+  active
+  expired
+  refunded
+  revoked
+}
+
+model StorePurchase {
+  id                     String                 @id @default(cuid())
+  userId                 String
+  user                   User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platform               StorePurchasePlatform
+  productId              String
+  transactionId          String                 @unique
+  originalTransactionId  String?
+  status                 StorePurchaseStatus    @default(pending)
+  purchasedAt            DateTime?
+  expiresAt              DateTime?
+  /// Opaque store payload / ASN / RTDN for later verification (F5).
+  rawPayload             Json?
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+
+  @@index([userId])
+  @@index([originalTransactionId])
+  @@index([status])
 }
 
 /// Zaproszenie e-mailowe (osobny flow od Workspace.inviteCode).
