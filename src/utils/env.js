@@ -64,7 +64,9 @@ export const env = {
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
   stripePriceId: process.env.STRIPE_PRICE_ID || '',
   /// Stage 5e admin flag flip (≥ 32 bytes). Never commit the real value.
-  adminFlagToken: process.env.ADMIN_FLAG_TOKEN || ''
+  adminFlagToken: process.env.ADMIN_FLAG_TOKEN || '',
+  /// Optional. Missing key disables Haiku calls; API still boots.
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY || ''
 };
 
 export function validateProductionEnv() {

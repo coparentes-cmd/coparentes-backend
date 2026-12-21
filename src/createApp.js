@@ -15,6 +15,7 @@ import workspaceRoutes from './routes/workspace.js';
 import userRoutes from './routes/user.js';
 import accountRoutes from './routes/account.js';
 import billingRoutes from './routes/billing.js';
+import aiRoutes from './routes/ai.js';
 import { stripeWebhookHandler } from './routes/billingWebhook.js';
 import internalRoutes from './routes/internal.js';
 import { createCorsMiddleware } from './middleware/cors.js';
@@ -110,6 +111,9 @@ export function createApp() {
 
   // F3: mobile trial / entitlement (web never gated by these routes' semantics)
   app.use('/api/billing', billingRoutes);
+
+  // F4: AI assistant rewrite (flag ai_assistant; 404 when OFF)
+  app.use('/api/ai', aiRoutes);
 
   // Ops cron (weekly stats mail) — CRON_SECRET, not user session
   app.use('/api/internal', internalRoutes);

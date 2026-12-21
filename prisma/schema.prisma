@@ -210,6 +210,8 @@ model User {
   childProfileId    String?          @unique
   childProfile      Child?           @relation("ChildLinkedAccount", fields: [childProfileId], references: [id], onDelete: SetNull)
   consents          UserConsent[]
+  aiAssistantConsents AiAssistantConsent[]
+  aiRewriteUsages   AiRewriteUsage[]
   messageUserTags   MessageUserTag[]
   messageReactions  MessageReaction[]
   devicePushTokens  DevicePushToken[]
@@ -678,7 +680,29 @@ model Settlement {
   @@index([workspaceId, createdAt])
 }
 
-/// Server feature flag (settings row). Default OFF when missing. Changed only via admin endpoint.
+/// F4: append-only Asystent AI consent (grant / revoke timestamps).
+model AiAssistantConsent {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  granted   Boolean
+  grantedAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model AiRewriteUsage {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dayKey String
+  count  Int    @default(0)
+
+  @@unique([userId, dayKey])
+}
+
 model FeatureFlag {
   id           String   @id @default(cuid())
   name         String   @unique
